@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LLM PTQ Studio — Post-Training Quantization Pipeline</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-badge">PTQ</div>
+        <div>
+          <div class="brand-title">LLM PTQ Studio</div>
+          <div class="brand-sub">Quantize · Evaluate · Report</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item active" data-tab="dashboard">Dashboard &amp; Reports</button>
+        <button class="nav-item" data-tab="runner">Run Quantization</button>
+        <button class="nav-item" data-tab="sweep">Sweep Studio</button>
+        <button class="nav-item" data-tab="calib">Calibration Studio</button>
+        <button class="nav-item" data-tab="playground">Model Playground</button>
+        <button class="nav-item" data-tab="system">Checkpoints, Jobs &amp; Tests</button>
+      </nav>
+
+      <div class="sys-panel" id="sys-panel">
+        <div class="sys-title">Environment</div>
+        <div class="sys-row"><span>Device</span><strong id="sys-device">…</strong></div>
+        <div class="sys-row"><span>PyTorch</span><strong id="sys-torch">…</strong></div>
+        <div class="sys-row"><span>Transformers</span><strong id="sys-hf">…</strong></div>
+        <div class="backend-pills" id="backend-pills"></div>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="main">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <h1 id="page-title">Dashboard &amp; Accuracy-Drop Reports</h1>
+        <div class="topbar-actions">
+          <span id="active-job-pill" class="job-pill hidden">Running job…</span>
+          <button class="btn btn-secondary" id="btn-refresh-all">Refresh Data</button>
+        </div>
+      </header>
+
+      <!-- TAB 1: DASHBOARD -->
+      <section id="tab-dashboard" class="tab-content active">
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <label>Results Source:
+              <select id="results-source-select"></select>
+            </label>
+          </div>
+          <div class="toolbar-right">
+            <a class="btn btn-secondary" id="dl-json" href="/api/download/results.json" download>Download JSON</a>
+            <a class="btn btn-secondary" id="dl-csv" href="/api/download/results.csv" download>Download CSV</a>
+            <a class="btn btn-secondary" id="dl-md" href="/api/download/accuracy_drop_report.md" download>Download MD</a>
+            <button class="btn btn-primary" id="btn-regen-plots">Regenerate Plots</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">Variants Evaluated</div>
+            <div class="kpi-value" id="kpi-count">—</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Best Compression</div>
+            <div class="kpi-value accent" id="kpi-compress">—</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Lowest Quant ΔPPL</div>
+            <div class="kpi-value good" id="kpi-dppl">—</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Peak Throughput</div>
+            <div class="kpi-value" id="kpi-speed">—</div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">Perplexity vs Compression Ratio</div>
+            <div id="chart-ppl" class="svg-chart"></div>
+          </div>
+          <div class="card">
+            <div class="card-header">Decode Throughput (Tok/s) vs Compression</div>
+            <div id="chart-speed" class="svg-chart"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">Evaluation Results Table</div>
+          <div class="table-wrap">
+            <table id="results-table">
+              <thead>
+                <tr>
+                  <th>Method</th>
+                  <th>Bits</th>
+                  <th>Group</th>
+                  <th>PPL ↓</th>
+                  <th>ΔPPL</th>
+                  <th>Packed (MB)</th>
+                  <th>Compress ↑</th>
+                  <th>Tok/s ↑</th>
+                  <th>TTFT (ms)</th>
+                  <th>Qtime (s)</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">Generated Matplotlib Charts (<code>reports/</code>)</div>
+          <div class="plots-grid" id="plots-grid"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">Markdown Accuracy-Drop Report</div>
+          <pre class="md-preview" id="report-md-preview">No report generated yet.</pre>
+        </div>
+      </section>
+
+      <!-- TAB 2: RUN QUANTIZATION -->
+      <section id="tab-runner" class="tab-content">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">Pipeline Configuration</div>
+            <div class="form-grid">
+              <label>Execution Mode
+                <select id="run-mode">
+                  <option value="cpu_demo">CPU / Real Cached Model Demo (run_demo.py)</option>
+                  <option value="offline_demo">Synthetic Offline Demo (run_demo_offline.py)</option>
+                  <option value="full_pipeline">Full GPU Pipeline (llm_ptq.pipeline)</option>
+                </select>
+              </label>
+
+              <label>Model ID / Path
+                <input type="text" id="run-model" value="gpt2" list="model-suggestions" />
+                <datalist id="model-suggestions">
+                  <option value="gpt2"></option>
+                  <option value="TinyLlama/TinyLlama-1.1B-Chat-v1.0"></option>
+                  <option value="facebook/opt-125m"></option>
+                </datalist>
+              </label>
+
+              <div class="form-row-2" id="demo-opts">
+                <label>Max Eval Tokens
+                  <input type="number" id="run-max-tokens" value="1024" min="128" step="128" />
+                </label>
+                <label>Local Cache Only
+                  <select id="run-local-only">
+                    <option value="true" selected>Yes (offline safe)</option>
+                    <option value="false">No (allow HF download)</option>
+                  </select>
+                </label>
+              </div>
+
+              <div id="full-pipeline-opts" class="hidden">
+                <div class="form-row-2">
+                  <label>Method
+                    <select id="cfg-method">
+                      <option value="rtn">RTN (Round-to-Nearest)</option>
+                      <option value="bnb_int8">bitsandbytes INT8</option>
+                      <option value="bnb_nf4">bitsandbytes NF4</option>
+                      <option value="gptq">GPTQ (Optimum)</option>
+                      <option value="awq">AWQ (AutoAWQ)</option>
+                    </select>
+                  </label>
+                  <label>Bit-width
+                    <select id="cfg-bits">
+                      <option value="4" selected>4-bit</option>
+                      <option value="8">8-bit</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="form-row-3">
+                  <label>Group Size
+                    <select id="cfg-group">
+                      <option value="32">32</option>
+                      <option value="64">64</option>
+                      <option value="128" selected>128</option>
+                      <option value="-1">-1 (per-channel)</option>
+                    </select>
+                  </label>
+                  <label>Symmetric
+                    <select id="cfg-sym">
+                      <option value="true" selected>Symmetric</option>
+                      <option value="false">Asymmetric</option>
+                    </select>
+                  </label>
+                  <label>Act-Order
+                    <select id="cfg-act-order">
+                      <option value="false" selected>Off</option>
+                      <option value="true">On</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="form-row-3">
+                  <label>Calib Source
+                    <select id="cfg-calib-source">
+                      <option value="c4">C4</option>
+                      <option value="wikitext2">WikiText-2</option>
+                      <option value="pile">Pile</option>
+                    </select>
+                  </label>
+                  <label>Calib Samples
+                    <input type="number" id="cfg-calib-samples" value="128" />
+                  </label>
+                  <label>Seq Length
+                    <input type="number" id="cfg-calib-seqlen" value="512" />
+                  </label>
+                </div>
+              </div>
+
+              <div class="btn-row">
+                <button class="btn btn-primary" id="btn-launch-pipeline">Launch Quantization Run</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <span>YAML Config Studio (<code>llm_ptq/configs/</code>)</span>
+              <select id="yaml-preset-select"></select>
+            </div>
+            <textarea id="yaml-editor" class="code-editor" spellcheck="false"></textarea>
+            <div class="btn-row">
+              <input type="text" id="yaml-save-name" placeholder="custom_config.yaml" />
+              <button class="btn btn-secondary" id="btn-save-yaml">Save YAML</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span>Live Execution Console</span>
+            <button class="btn btn-danger btn-sm hidden" id="btn-cancel-job">Cancel Job</button>
+          </div>
+          <pre class="log-console" id="runner-console">Ready. Configure parameters above and click Launch.</pre>
+        </div>
+      </section>
+
+      <!-- TAB 3: SWEEP STUDIO -->
+      <section id="tab-sweep" class="tab-content">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">Grid Sweep Builder</div>
+            <div class="form-grid">
+              <label>Load Existing Sweep Config
+                <select id="sweep-preset-select"></select>
+              </label>
+              <label>Base Config
+                <select id="sweep-base-select"></select>
+              </label>
+              <div class="checkbox-group">
+                <span>Bit-widths:</span>
+                <label><input type="checkbox" class="sw-bits" value="4" checked /> 4-bit</label>
+                <label><input type="checkbox" class="sw-bits" value="8" /> 8-bit</label>
+              </div>
+              <div class="checkbox-group">
+                <span>Group Sizes:</span>
+                <label><input type="checkbox" class="sw-gs" value="32" checked /> 32</label>
+                <label><input type="checkbox" class="sw-gs" value="64" checked /> 64</label>
+                <label><input type="checkbox" class="sw-gs" value="128" checked /> 128</label>
+                <label><input type="checkbox" class="sw-gs" value="-1" /> -1 (per-ch)</label>
+              </div>
+              <div class="checkbox-group">
+                <span>Act-Order:</span>
+                <label><input type="checkbox" class="sw-ao" value="false" checked /> Off</label>
+                <label><input type="checkbox" class="sw-ao" value="true" /> On</label>
+              </div>
+              <div class="btn-row">
+                <button class="btn btn-secondary" id="btn-build-sweep-yaml">Generate Grid YAML</button>
+                <button class="btn btn-primary" id="btn-launch-sweep">Launch Grid Sweep</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">Sweep YAML Preview</div>
+            <textarea id="sweep-yaml-editor" class="code-editor" spellcheck="false"></textarea>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">Sweep Console</div>
+          <pre class="log-console" id="sweep-console">No sweep running.</pre>
+        </div>
+      </section>
+
+      <!-- TAB 4: CALIBRATION STUDIO -->
+      <section id="tab-calib" class="tab-content">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">Calibration Selection Tester</div>
+            <div class="form-grid">
+              <div class="form-row-3">
+                <label>Tokenizer Model
+                  <input type="text" id="calib-model" value="gpt2" />
+                </label>
+                <label>Samples (n)
+                  <input type="number" id="calib-n" value="4" min="1" max="32" />
+                </label>
+                <label>Seq Length
+                  <input type="number" id="calib-seqlen" value="64" min="16" max="512" />
+                </label>
+              </div>
+              <label>Selection Strategy
+                <select id="calib-strategy">
+                  <option value="length_diverse">length_diverse (Uniform token-length coverage)</option>
+                  <option value="random">random (Uniform random subset)</option>
+                </select>
+              </label>
+              <label>Sample Corpus Text (separate documents with blank lines)
+                <textarea id="calib-text" rows="8" class="code-editor">Post-training quantization reduces GPU memory footprint by mapping FP16 weights to INT4 or INT8 integers.
+
+Calibration data helps methods like GPTQ and AWQ estimate activation magnitudes so salient weight channels are preserved.
+
+Group size 128 balances compression ratio against quantization error, while smaller groups like 32 capture local outliers more accurately.
+
+Always keep calibration text strictly separate from held-out evaluation splits such as WikiText-2 test.
+
+Transformer attention projections and feed-forward MLPs account for most of the parameter count in modern autoregressive language models.</textarea>
+              </label>
+              <button class="btn btn-primary" id="btn-preview-calib">Tokenize &amp; Select Samples</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">Selected Calibration Chunks</div>
+            <div id="calib-stats" class="muted">Click "Tokenize &amp; Select Samples" to inspect chunks.</div>
+            <div id="calib-chunks" class="chunks-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: PLAYGROUND -->
+      <section id="tab-playground" class="tab-content">
+        <div class="card">
+          <div class="card-header">Side-by-Side Generation Comparison (Baseline vs Quantized Checkpoint)</div>
+          <div class="form-grid">
+            <div class="form-row-3">
+              <label>Baseline Model
+                <input type="text" id="pg-baseline" value="gpt2" />
+              </label>
+              <label>Quantized Checkpoint
+                <select id="pg-checkpoint"></select>
+              </label>
+              <label>Max New Tokens
+                <input type="number" id="pg-tokens" value="40" min="5" max="200" />
+              </label>
+            </div>
+            <label>Prompt
+              <textarea id="pg-prompt" rows="3" class="code-editor">Post-training quantization enables large language models to</textarea>
+            </label>
+            <button class="btn btn-primary" id="btn-pg-generate">Generate Side-by-Side</button>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <span>Baseline Output</span>
+              <span class="badge" id="pg-base-meta">—</span>
+            </div>
+            <pre class="gen-output" id="pg-base-out">Waiting for prompt…</pre>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <span>Quantized Checkpoint Output</span>
+              <span class="badge" id="pg-quant-meta">—</span>
+            </div>
+            <pre class="gen-output" id="pg-quant-out">Waiting for prompt…</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 6: CHECKPOINTS, JOBS & TESTS -->
+      <section id="tab-system" class="tab-content">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">Saved Checkpoints (<code>results/checkpoints/</code>)</div>
+            <div id="checkpoints-list" class="list-stack"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <span>Unit Test Suite (<code>pytest</code>)</span>
+              <button class="btn btn-primary btn-sm" id="btn-run-tests">Run All Tests</button>
+            </div>
+            <pre class="log-console" id="test-console">Click "Run All Tests" to execute llm_ptq/tests/.</pre>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">Background Job History</div>
+          <div class="table-wrap">
+            <table id="jobs-table">
+              <thead>
+                <tr>
+                  <th>Job ID</th>
+                  <th>Type</th>
+                  <th>Status</th>
+                  <th>Return Code</th>
+                  <th>Log Lines</th>
+                  <th>Command</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
