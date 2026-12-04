@@ -1,0 +1,21 @@
+# FP16 baseline config — no quantization, just evaluate the original model.
+# Run this first before any quantization experiments.
+#
+# Usage:
+#   python -m llm_ptq.pipeline --config configs/fp16_baseline.yaml
+
+model_id: "TinyLlama/TinyLlama-1.1B-Chat-v1.0"   # replace with your target model
+
+output_dir: "results/fp16_baseline"
+
+run_fp16_baseline: true
+
+device: "auto"   # "auto" = CUDA if available, else CPU
+
+eval_tasks:
+  - hellaswag
+  - arc_easy
+  - arc_challenge
+
+# No calibration or quantization sections — baseline only
+

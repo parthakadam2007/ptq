@@ -1,0 +1,36 @@
+# bitsandbytes NF4 (QLoRA-style) config.
+#
+# 4-bit NormalFloat4 with double quantization.
+# Typically 4× compression vs FP16 with surprisingly low accuracy drop.
+#
+# Installation: pip install bitsandbytes transformers accelerate
+#
+# Usage:
+#   python -m llm_ptq.pipeline --config configs/bnb_nf4.yaml
+
+model_id: "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+
+output_dir: "results/bnb_nf4"
+
+run_fp16_baseline: false
+
+device: "auto"
+
+eval_tasks:
+  - hellaswag
+  - arc_easy
+  - arc_challenge
+
+calibration:
+  source: "c4"
+  n_samples: 128
+  seq_len: 2048
+  seed: 42
+
+quantization:
+  method: "bnb_nf4"
+  bits: 4
+  group_size: -1
+  sym: false    # NF4 is asymmetric by nature
+  act_order: false
+

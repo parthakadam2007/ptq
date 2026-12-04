@@ -1,0 +1,40 @@
+# GPTQ INT4 config — Hessian-based accurate quantization.
+#
+# group_size=128 is the standard setting; try 64 or 32 for better accuracy.
+# act_order=true re-orders quantization by activation magnitude (slower, often better).
+#
+# Installation: pip install optimum auto-gptq
+#
+# Usage:
+#   python -m llm_ptq.pipeline --config configs/gptq_int4.yaml
+
+model_id: "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+
+output_dir: "results/gptq_int4_g128"
+
+run_fp16_baseline: false
+
+device: "auto"
+
+eval_tasks:
+  - hellaswag
+  - arc_easy
+  - arc_challenge
+
+calibration:
+  source: "c4"
+  n_samples: 128        # 128–512 recommended; more = slightly better, much slower
+  seq_len: 2048
+  seed: 42
+
+calib_selection:
+  strategy: "random"    # random | length_diverse | perplexity_diverse
+
+quantization:
+  method: "gptq"
+  bits: 4
+  group_size: 128
+  sym: true
+  act_order: false      # Set true for best accuracy (adds ~20% quantization time)
+  damp_percent: 0.01    # Hessian damping; increase if numerical issues arise
+

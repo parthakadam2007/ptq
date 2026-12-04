@@ -1,0 +1,36 @@
+# AWQ INT4 config — Activation-aware Weight Quantization.
+#
+# Finds salient weight channels using activation statistics,
+# applies per-group INT4 quantization.  Often outperforms GPTQ on speed.
+#
+# Installation: pip install autoawq
+#
+# Usage:
+#   python -m llm_ptq.pipeline --config configs/awq_int4.yaml
+
+model_id: "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+
+output_dir: "results/awq_int4_g128"
+
+run_fp16_baseline: false
+
+device: "auto"
+
+eval_tasks:
+  - hellaswag
+  - arc_easy
+  - arc_challenge
+
+calibration:
+  source: "c4"
+  n_samples: 128
+  seq_len: 2048
+  seed: 42
+
+quantization:
+  method: "awq"
+  bits: 4           # AWQ only supports 4-bit (any other value is overridden)
+  group_size: 128   # 64 or 128 are common choices
+  sym: false        # AWQ uses asymmetric by default (zero_point=True)
+  act_order: false  # AWQ handles activation-ordering internally
+

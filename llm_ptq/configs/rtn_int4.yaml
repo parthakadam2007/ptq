@@ -1,0 +1,32 @@
+# RTN INT4 quantization config — round-to-nearest naive baseline.
+# No calibration data required. Fastest to run.
+#
+# Usage:
+#   python -m llm_ptq.pipeline --config configs/rtn_int4.yaml
+
+model_id: "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+
+output_dir: "results/rtn_int4"
+
+run_fp16_baseline: true   # Set to false if baseline already computed
+
+device: "auto"
+
+eval_tasks:
+  - hellaswag
+  - arc_easy
+  - arc_challenge
+
+calibration:
+  source: "c4"
+  n_samples: 128           # RTN ignores this, but kept for pipeline consistency
+  seq_len: 2048
+  seed: 42
+
+quantization:
+  method: "rtn"
+  bits: 4
+  group_size: 128          # sub-channel groups of 128
+  sym: true                # symmetric quantization
+  act_order: false
+

@@ -1,0 +1,20 @@
+# Group size and bit-width sweep for GPTQ.
+#
+# Usage:
+#   python -m llm_ptq.sweep --config configs/sweep_groupsize.yaml
+
+base_config: "configs/gptq_int4.yaml"
+
+grid:
+  quantization.bits:
+    - 4
+    - 8
+  quantization.group_size:
+    - 32
+    - 64
+    - 128
+    - -1    # per-channel
+  quantization.act_order:
+    - false
+    - true
+

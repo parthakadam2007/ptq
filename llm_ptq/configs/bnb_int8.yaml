@@ -1,0 +1,36 @@
+# bitsandbytes INT8 config.
+#
+# Uses LLM.int8() — detects outlier features and keeps them in FP16.
+# Requires bitsandbytes >= 0.41 and a CUDA GPU.
+#
+# Installation: pip install bitsandbytes transformers accelerate
+#
+# Usage:
+#   python -m llm_ptq.pipeline --config configs/bnb_int8.yaml
+
+model_id: "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+
+output_dir: "results/bnb_int8"
+
+run_fp16_baseline: false   # Set true to also record baseline in this run
+
+device: "auto"
+
+eval_tasks:
+  - hellaswag
+  - arc_easy
+  - arc_challenge
+
+calibration:
+  source: "c4"
+  n_samples: 128
+  seq_len: 2048
+  seed: 42
+
+quantization:
+  method: "bnb_int8"
+  bits: 8
+  group_size: -1    # per-column (bitsandbytes manages grouping internally)
+  sym: true
+  act_order: false
+

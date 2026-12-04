@@ -1,0 +1,28 @@
+# Core
+torch>=2.1.0
+transformers>=4.40.0
+accelerate>=0.29.0
+datasets>=2.18.0
+tokenizers>=0.19.0
+
+# Evaluation
+lm-eval>=0.4.2
+
+# Utilities
+pyyaml>=6.0
+tqdm>=4.66
+numpy>=1.26
+pandas>=2.0
+matplotlib>=3.8
+
+# ---- Quantization backends (uncomment as needed) ----
+bitsandbytes>=0.43.0        # INT8 / NF4 — requires CUDA
+optimum[gptq]>=1.20.0       # GPTQ
+auto-gptq>=0.7.0            # GPTQ backend
+autoawq>=0.2.4              # AWQ
+
+# ---- Dev / test ----
+pytest>=8.0
+pytest-cov>=5.0
+ruff>=0.4
+
