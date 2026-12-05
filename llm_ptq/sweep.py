@@ -47,8 +47,16 @@ def run_sweep(sweep_config_path: str) -> EvalReporter:
     with open(sweep_config_path) as f:
         sweep_cfg = yaml.safe_load(f)
 
-    base_path = sweep_cfg["base_config"]
+    base_path_raw = sweep_cfg["base_config"]
     grid: Dict[str, List[Any]] = sweep_cfg["grid"]
+
+    candidates = [
+        Path(base_path_raw),
+        Path(sweep_config_path).resolve().parent / base_path_raw,
+        Path(__file__).resolve().parent / base_path_raw,
+        Path(__file__).resolve().parent / "configs" / Path(base_path_raw).name,
+    ]
+    base_path = next((p for p in candidates if p.exists()), Path(base_path_raw))
 
     with open(base_path) as f:
         base_config = yaml.safe_load(f)

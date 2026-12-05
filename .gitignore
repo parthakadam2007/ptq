@@ -64,3 +64,4 @@ pycache/
 .venv/
 venv/
 env/
+.venv-gptq/

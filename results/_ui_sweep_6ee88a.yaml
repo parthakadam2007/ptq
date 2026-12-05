@@ -1,0 +1,20 @@
+# Calibration data study sweep.
+# Sweeps across calibration source, sample count, and sequence length.
+#
+# Usage:
+#   python -m llm_ptq.sweep --config configs/sweep_calibration.yaml
+
+base_config: "configs/gptq_int4.yaml"
+
+grid:
+  calibration.source:
+    - "c4"
+    - "wikitext2"
+  calibration.n_samples:
+    - 128
+    - 256
+    - 512
+  calibration.seq_len:
+    - 512
+    - 2048
+

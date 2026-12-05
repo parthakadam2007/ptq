@@ -158,7 +158,7 @@ def _load_c4(config: CalibConfig) -> List[str]:
 def _load_wikitext2(config: CalibConfig) -> List[str]:
     """Load from wikitext-2-raw-v1 train split."""
     from datasets import load_dataset  # lazy import
-    dataset = load_dataset("wikitext", "wikitext-2-raw-v1", split=config.split)
+    dataset = load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1", split=config.split)
     texts = [row["text"] for row in dataset if len(row["text"].strip()) > 50]
     random.shuffle(texts)
     return texts
