@@ -2,7 +2,7 @@ const state = {
   configs: [],
   runs: [],
   activeJobId: null,
-  pollTimer: null,
+  pollTimers: new Map(),
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -90,6 +90,13 @@ async function loadResults(source = null) {
   }
 
   state.runs = data.runs || [];
+  const activeJson = data.source || file;
+  const activeCsv = activeJson.replace(/\.json$/, ".csv");
+  const activeMd = activeJson.includes("sweep") ? "sweep_accuracy_drop_report.md" : "accuracy_drop_report.md";
+  $("#dl-json").href = `/api/download/${encodeURIComponent(activeJson)}`;
+  $("#dl-csv").href = `/api/download/${encodeURIComponent(activeCsv)}`;
+  $("#dl-md").href = `/api/download/${encodeURIComponent(activeMd)}`;
+
   renderKPIs(state.runs);
   renderTable(state.runs);
   renderScatterSVG("#chart-ppl", state.runs, "compression_ratio", "perplexity", "Compression (×)", "Perplexity ↓", true);
@@ -234,8 +241,14 @@ $("#btn-refresh-all").addEventListener("click", () => {
 });
 
 $("#btn-regen-plots").addEventListener("click", async () => {
-  const res = await api("/api/plots/generate?csv_file=results.csv", { method: "POST" });
-  watchJob(res.job_id, null, () => loadPlots());
+  try {
+    const jsonFile = $("#results-source-select").value || "results.json";
+    const csvFile = jsonFile.replace(/\.json$/, ".csv");
+    const res = await api(`/api/plots/generate?csv_file=${encodeURIComponent(csvFile)}`, { method: "POST" });
+    watchJob(res.job_id, null, () => loadPlots());
+  } catch (e) {
+    alert(`Plot generation failed: ${e.message}`);
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -316,8 +329,10 @@ quantization:
 `;
 }
 
-["#cfg-method", "#cfg-bits", "#cfg-group", "#cfg-sym", "#cfg-act-order", "#cfg-calib-source", "#cfg-calib-samples", "#cfg-calib-seqlen"].forEach(
-  (id) => $(id).addEventListener("change", syncFormToYaml)
+["#run-model", "#cfg-method", "#cfg-bits", "#cfg-group", "#cfg-sym", "#cfg-act-order", "#cfg-calib-source", "#cfg-calib-samples", "#cfg-calib-seqlen"].forEach(
+  (id) => $(id).addEventListener("change", () => {
+    if ($("#run-mode").value === "full_pipeline") syncFormToYaml();
+  })
 );
 
 $("#run-mode").addEventListener("change", (e) => {
@@ -349,12 +364,16 @@ $("#btn-launch-pipeline").addEventListener("click", async () => {
     yaml_content: mode === "full_pipeline" ? $("#yaml-editor").value : null,
   };
   $("#runner-console").textContent = "Launching job…\n";
-  const res = await api("/api/run/pipeline", { method: "POST", body: JSON.stringify(payload) });
-  watchJob(res.job_id, "#runner-console", () => {
-    loadResults();
-    loadCheckpoints();
-    loadJobs();
-  });
+  try {
+    const res = await api("/api/run/pipeline", { method: "POST", body: JSON.stringify(payload) });
+    watchJob(res.job_id, "#runner-console", () => {
+      loadResults();
+      loadCheckpoints();
+      loadJobs();
+    });
+  } catch (e) {
+    $("#runner-console").textContent += `[ERROR] ${e.message}\n`;
+  }
 });
 
 $("#btn-cancel-job").addEventListener("click", async () => {
@@ -384,11 +403,15 @@ grid:
 $("#btn-launch-sweep").addEventListener("click", async () => {
   const yaml_content = $("#sweep-yaml-editor").value;
   $("#sweep-console").textContent = "Launching grid sweep…\n";
-  const res = await api("/api/run/sweep", { method: "POST", body: JSON.stringify({ yaml_content }) });
-  watchJob(res.job_id, "#sweep-console", () => {
-    loadResults("sweep_results.json");
-    loadJobs();
-  });
+  try {
+    const res = await api("/api/run/sweep", { method: "POST", body: JSON.stringify({ yaml_content }) });
+    watchJob(res.job_id, "#sweep-console", () => {
+      loadResults("sweep_results.json");
+      loadJobs();
+    });
+  } catch (e) {
+    $("#sweep-console").textContent += `[ERROR] ${e.message}\n`;
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -523,8 +546,8 @@ function watchJob(jobId, consoleSel, onDone) {
   pill.classList.remove("hidden");
   $("#btn-cancel-job").classList.remove("hidden");
 
-  if (state.pollTimer) clearInterval(state.pollTimer);
-  state.pollTimer = setInterval(async () => {
+  if (state.pollTimers.has(jobId)) clearInterval(state.pollTimers.get(jobId));
+  const timer = setInterval(async () => {
     try {
       const job = await api(`/api/jobs/${jobId}?offset=${offset}`);
       if (job.logs.length && consoleSel) {
@@ -534,16 +557,21 @@ function watchJob(jobId, consoleSel, onDone) {
       }
       offset = job.total_lines;
       if (job.status !== "running") {
-        clearInterval(state.pollTimer);
-        state.activeJobId = null;
-        pill.classList.add("hidden");
-        $("#btn-cancel-job").classList.add("hidden");
+        clearInterval(timer);
+        state.pollTimers.delete(jobId);
+        if (state.activeJobId === jobId) state.activeJobId = null;
+        if (state.pollTimers.size === 0) {
+          pill.classList.add("hidden");
+          $("#btn-cancel-job").classList.add("hidden");
+        }
         if (onDone) onDone(job);
       }
     } catch (e) {
-      clearInterval(state.pollTimer);
+      clearInterval(timer);
+      state.pollTimers.delete(jobId);
     }
   }, 1000);
+  state.pollTimers.set(jobId, timer);
 }
 
 function escapeHtml(s) {

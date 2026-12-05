@@ -21,7 +21,7 @@ from tqdm import tqdm
 
 logger = logging.getLogger(__name__)
 
-_WIKITEXT_DATASET = "wikitext"
+_WIKITEXT_DATASET = "Salesforce/wikitext"
 _WIKITEXT_CONFIG = "wikitext-2-raw-v1"
 _WIKITEXT_SPLIT = "test"  # NEVER use 'train' here
 

@@ -27,12 +27,18 @@ import copy
 import json
 import logging
 import math
+import sys
 import time
 from pathlib import Path
 
 import torch
 import torch.nn as nn
 from transformers import GPT2Config, GPT2LMHeadModel
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 logging.basicConfig(
     level=logging.INFO,

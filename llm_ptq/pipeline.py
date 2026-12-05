@@ -89,10 +89,12 @@ def run_pipeline(config_path: str) -> EvalReporter:
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
+    load_dtype = torch.float16 if device.type == "cuda" else torch.float32
+    load_device_map = "auto" if device.type == "cuda" else None
     fp16_model = AutoModelForCausalLM.from_pretrained(
         model_id,
-        torch_dtype=torch.float16,
-        device_map="auto",
+        dtype=load_dtype,
+        device_map=load_device_map,
         trust_remote_code=True,
     )
 

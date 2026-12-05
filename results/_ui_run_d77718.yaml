@@ -1,0 +1,21 @@
+model_id: "gpt2"
+output_dir: "results/rtn_4bit"
+run_fp16_baseline: true
+device: "auto"
+
+eval_tasks:
+  - hellaswag
+  - arc_easy
+
+calibration:
+  source: "c4"
+  n_samples: 128
+  seq_len: 512
+  seed: 42
+
+quantization:
+  method: "rtn"
+  bits: 4
+  group_size: 128
+  sym: true
+  act_order: false

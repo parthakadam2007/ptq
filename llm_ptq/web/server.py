@@ -68,6 +68,7 @@ class JobInfo:
     return_code: Optional[int] = None
     logs: List[str] = field(default_factory=list)
     process: Optional[subprocess.Popen] = None
+    cleanup_paths: List[Path] = field(default_factory=list)
 
 
 _JOBS: Dict[str, JobInfo] = {}
@@ -78,6 +79,7 @@ def _stream_job(job: JobInfo) -> None:
     try:
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
         env["MPLCONFIGDIR"] = str(PROJECT_ROOT / ".mplconfig")
         proc = subprocess.Popen(
             job.command,
@@ -107,11 +109,14 @@ def _stream_job(job: JobInfo) -> None:
             job.logs.append(f"[ERROR] {exc}")
             job.status = "failed"
             job.finished_at = time.time()
+    finally:
+        for p in job.cleanup_paths:
+            p.unlink(missing_ok=True)
 
 
-def _launch_job(kind: str, command: List[str]) -> JobInfo:
+def _launch_job(kind: str, command: List[str], cleanup_paths: Optional[List[Path]] = None) -> JobInfo:
     job_id = str(uuid.uuid4())[:8]
-    job = JobInfo(id=job_id, kind=kind, command=command)
+    job = JobInfo(id=job_id, kind=kind, command=command, cleanup_paths=cleanup_paths or [])
     with _JOBS_LOCK:
         _JOBS[job_id] = job
     t = threading.Thread(target=_stream_job, args=(job,), daemon=True)
@@ -351,19 +356,21 @@ def run_pipeline_endpoint(req: RunPipelineRequest):
         return {"job_id": job.id}
 
     if req.mode == "full_pipeline":
+        cleanup: List[Path] = []
         if req.yaml_content:
             yaml.safe_load(req.yaml_content)
             tmp_cfg = RESULTS_DIR / f"_ui_run_{uuid.uuid4().hex[:6]}.yaml"
             tmp_cfg.parent.mkdir(parents=True, exist_ok=True)
             tmp_cfg.write_text(req.yaml_content, encoding="utf-8")
             cfg_path = str(tmp_cfg)
+            cleanup.append(tmp_cfg)
         elif req.config_name:
             cfg_path = str(CONFIGS_DIR / Path(req.config_name).name)
         else:
             raise HTTPException(status_code=400, detail="Provide config_name or yaml_content")
 
         cmd = [sys.executable, "-m", "llm_ptq.pipeline", "--config", cfg_path]
-        job = _launch_job("full_pipeline", cmd)
+        job = _launch_job("full_pipeline", cmd, cleanup_paths=cleanup)
         return {"job_id": job.id}
 
     raise HTTPException(status_code=400, detail=f"Unknown mode: {req.mode}")
@@ -371,25 +378,27 @@ def run_pipeline_endpoint(req: RunPipelineRequest):
 
 @app.post("/api/run/sweep")
 def run_sweep_endpoint(req: RunSweepRequest):
+    cleanup: List[Path] = []
     if req.yaml_content:
         yaml.safe_load(req.yaml_content)
         tmp_cfg = RESULTS_DIR / f"_ui_sweep_{uuid.uuid4().hex[:6]}.yaml"
         tmp_cfg.parent.mkdir(parents=True, exist_ok=True)
         tmp_cfg.write_text(req.yaml_content, encoding="utf-8")
         cfg_path = str(tmp_cfg)
+        cleanup.append(tmp_cfg)
     elif req.config_name:
         cfg_path = str(CONFIGS_DIR / Path(req.config_name).name)
     else:
         raise HTTPException(status_code=400, detail="Provide config_name or yaml_content")
 
     cmd = [sys.executable, "-m", "llm_ptq.sweep", "--config", cfg_path]
-    job = _launch_job("sweep", cmd)
+    job = _launch_job("sweep", cmd, cleanup_paths=cleanup)
     return {"job_id": job.id}
 
 
 @app.post("/api/tests/run")
 def run_tests_endpoint():
-    cmd = [sys.executable, "-m", "pytest", "llm_ptq/tests/", "-v", "--tb=short"]
+    cmd = [sys.executable, "-m", "pytest", "-p", "no:xonsh", "llm_ptq/tests/", "-v", "--tb=short"]
     job = _launch_job("pytest", cmd)
     return {"job_id": job.id}
 
@@ -538,12 +547,15 @@ def _get_playground_model(key: str, model_path: str):
     if key in _PLAYGROUND_CACHE:
         return _PLAYGROUND_CACHE[key]
 
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dtype = torch.float16 if device.type == "cuda" else torch.float32
+
     tok = AutoTokenizer.from_pretrained(model_path, local_files_only=True)
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
-    model = AutoModelForCausalLM.from_pretrained(model_path, dtype=torch.float32, local_files_only=True)
+    model = AutoModelForCausalLM.from_pretrained(model_path, dtype=dtype, local_files_only=True).to(device)
     model.eval()
-    # Keep cache bounded to 3 models so RAM stays low
+    # Keep cache bounded to 3 models so VRAM/RAM stays low
     if len(_PLAYGROUND_CACHE) >= 3:
         oldest = next(iter(_PLAYGROUND_CACHE))
         del _PLAYGROUND_CACHE[oldest]
@@ -554,7 +566,8 @@ def _get_playground_model(key: str, model_path: str):
 def _run_gen(model, tok, prompt: str, max_new_tokens: int, do_sample: bool, temperature: float) -> dict:
     import torch
 
-    inputs = tok(prompt, return_tensors="pt")
+    device = next(model.parameters()).device
+    inputs = tok(prompt, return_tensors="pt").to(device)
     gen_kwargs: Dict[str, Any] = {
         "max_new_tokens": max_new_tokens,
         "do_sample": do_sample,
@@ -563,9 +576,13 @@ def _run_gen(model, tok, prompt: str, max_new_tokens: int, do_sample: bool, temp
     if do_sample and temperature > 0:
         gen_kwargs["temperature"] = temperature
 
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
     t0 = time.perf_counter()
     with torch.no_grad():
         out = model.generate(**inputs, **gen_kwargs)
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
     elapsed = time.perf_counter() - t0
     new_tokens = int(out.shape[1] - inputs["input_ids"].shape[1])
     text = tok.decode(out[0], skip_special_tokens=True)

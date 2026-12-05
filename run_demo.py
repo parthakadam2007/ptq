@@ -18,11 +18,18 @@ import copy
 import csv
 import json
 import logging
+import sys
 import time
 from pathlib import Path
 
+from typing import Optional
 import torch
 import torch.nn as nn
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -61,6 +68,9 @@ GPTQ and Activation-aware Weight Quantization.
 def _load_hf(model_id: str, local_only: bool = False):
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    load_dtype = torch.float16 if device.type == "cuda" else torch.float32
+
     log.info("Loading tokenizer: %s", model_id)
     try:
         tok = AutoTokenizer.from_pretrained(model_id, local_files_only=local_only)
@@ -69,21 +79,22 @@ def _load_hf(model_id: str, local_only: bool = False):
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
 
-    log.info("Loading model: %s (float32 for CPU stability)", model_id)
+    log.info("Loading model: %s (%s on %s)", model_id, load_dtype, device)
     try:
         model = AutoModelForCausalLM.from_pretrained(
             model_id,
-            dtype=torch.float32,
+            dtype=load_dtype,
             low_cpu_mem_usage=True,
             local_files_only=local_only,
         )
     except Exception:
         model = AutoModelForCausalLM.from_pretrained(
             model_id,
-            dtype=torch.float32,
+            dtype=load_dtype,
             low_cpu_mem_usage=True,
             local_files_only=True,
         )
+    model = model.to(device)
     model.eval()
     return model, tok
 
@@ -175,24 +186,28 @@ def compute_fp16_equiv_mb(model: nn.Module) -> float:
     return total_bytes / (1024 ** 2)
 
 
+def load_eval_corpus() -> tuple[str, str]:
+    """Load WikiText-2 test split once, with offline fallback corpus."""
+    try:
+        from datasets import load_dataset
+        ds = load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1", split="test")
+        return "\n\n".join(r["text"] for r in ds), "WikiText-2 test"
+    except Exception as exc:
+        log.warning("WikiText-2 unavailable (%s); using built-in English eval corpus.", exc.__class__.__name__)
+        return _FALLBACK_EVAL_TEXT, "Built-in English Eval Corpus"
+
+
 def compute_perplexity(
     model: nn.Module,
     tok,
     max_tokens: int = 4096,
     stride: int = 512,
+    corpus: Optional[tuple[str, str]] = None,
 ) -> tuple[float, str]:
     """Sliding-window perplexity on WikiText-2 test split, with offline fallback corpus."""
     from torch.nn import CrossEntropyLoss
 
-    corpus_source = "WikiText-2 test"
-    try:
-        from datasets import load_dataset
-        ds = load_dataset("wikitext", "wikitext-2-raw-v1", split="test")
-        text = "\n\n".join(r["text"] for r in ds)
-    except Exception as exc:
-        log.warning("WikiText-2 unavailable (%s); using built-in English eval corpus.", exc.__class__.__name__)
-        corpus_source = "Built-in English Eval Corpus"
-        text = _FALLBACK_EVAL_TEXT
+    text, corpus_source = corpus if corpus is not None else load_eval_corpus()
 
     enc = tok(text, return_tensors="pt")
     ids = enc["input_ids"][0]
@@ -235,7 +250,7 @@ def compute_perplexity(
 
 
 def measure_speed(model: nn.Module, tok, n_new: int = 30, n_runs: int = 3) -> dict:
-    """Measure tokens/sec with greedy decoding."""
+    """Measure tokens/sec with greedy decoding (CUDA-synchronized when on GPU)."""
     prompt = "The quick brown fox jumps over the lazy dog."
     device = next(model.parameters()).device
     inputs = tok(prompt, return_tensors="pt").to(device)
@@ -244,16 +259,25 @@ def measure_speed(model: nn.Module, tok, n_new: int = 30, n_runs: int = 3) -> di
     with torch.no_grad():
         model.generate(**inputs, max_new_tokens=8, do_sample=False, pad_token_id=tok.eos_token_id)
 
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+        torch.cuda.reset_peak_memory_stats(device)
     t0 = time.perf_counter()
     with torch.no_grad():
         model(**inputs)
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
     ttft_ms = (time.perf_counter() - t0) * 1000
 
     times, tokens = [], []
     for _ in range(n_runs):
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
         t0 = time.perf_counter()
         with torch.no_grad():
             out = model.generate(**inputs, max_new_tokens=n_new, do_sample=False, pad_token_id=tok.eos_token_id)
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
         elapsed = time.perf_counter() - t0
         times.append(elapsed)
         tokens.append(out.shape[1] - inputs["input_ids"].shape[1])
@@ -261,8 +285,17 @@ def measure_speed(model: nn.Module, tok, n_new: int = 30, n_runs: int = 3) -> di
     mean_t = sum(times) / len(times)
     mean_tok = sum(tokens) / len(tokens)
     tps = mean_tok / mean_t if mean_t > 0 else 0.0
-    log.info("Speed: %.1f tok/s | TTFT: %.1f ms", tps, ttft_ms)
-    return {"tokens_per_second": tps, "latency_first_token_ms": ttft_ms}
+    peak_vram_mb = (
+        torch.cuda.max_memory_allocated(device) / (1024 ** 2)
+        if device.type == "cuda"
+        else param_memory_mb(model)
+    )
+    log.info("Speed: %.1f tok/s | TTFT: %.1f ms | Peak Mem: %.1f MB", tps, ttft_ms, peak_vram_mb)
+    return {
+        "tokens_per_second": tps,
+        "latency_first_token_ms": ttft_ms,
+        "peak_inference_mb": peak_vram_mb,
+    }
 
 
 def param_memory_mb(model: nn.Module) -> float:
@@ -360,8 +393,9 @@ def main():
     base_model, tok = _load_hf(model_id, local_only=args.local)
     fp16_equiv_mb = compute_fp16_equiv_mb(base_model)
     fp32_mem = param_memory_mb(base_model)
+    eval_corpus = load_eval_corpus()
 
-    base_ppl, corpus_source = compute_perplexity(base_model, tok, max_tokens=args.max_tokens)
+    base_ppl, corpus_source = compute_perplexity(base_model, tok, max_tokens=args.max_tokens, corpus=eval_corpus)
     base_speed = measure_speed(base_model, tok, n_new=args.speed_tokens, n_runs=args.speed_runs)
 
     runs.append({
@@ -378,7 +412,7 @@ def main():
         "packed_size_mb": fp16_equiv_mb,
         "compression_ratio": 1.0,
         "weight_memory_mb": fp32_mem,
-        "peak_inference_mb": fp32_mem,
+        "peak_inference_mb": base_speed["peak_inference_mb"],
         "tokens_per_second": base_speed["tokens_per_second"],
         "latency_first_token_ms": base_speed["latency_first_token_ms"],
         "quantization_time_s": None,
@@ -406,7 +440,7 @@ def main():
         cr = fp16_equiv_mb / packed_mb if packed_mb > 0 else 1.0
         mem_mb = param_memory_mb(q_model)
 
-        ppl, _ = compute_perplexity(q_model, tok, max_tokens=args.max_tokens)
+        ppl, _ = compute_perplexity(q_model, tok, max_tokens=args.max_tokens, corpus=eval_corpus)
         speed = measure_speed(q_model, tok, n_new=args.speed_tokens, n_runs=args.speed_runs)
 
         # Save representative checkpoints (int8 & int4_g128)
@@ -429,7 +463,7 @@ def main():
             "packed_size_mb": packed_mb,
             "compression_ratio": cr,
             "weight_memory_mb": mem_mb,
-            "peak_inference_mb": mem_mb,
+            "peak_inference_mb": speed["peak_inference_mb"],
             "tokens_per_second": speed["tokens_per_second"],
             "latency_first_token_ms": speed["latency_first_token_ms"],
             "quantization_time_s": q_time,

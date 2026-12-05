@@ -11,6 +11,7 @@ Installation:
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 import subprocess
 import sys
@@ -58,14 +59,22 @@ def run_zero_shot_tasks(
     Returns:
         Dict mapping task name → accuracy (0–1 float).
     """
+    if not tasks:
+        return {}
+
+    if importlib.util.find_spec("lm_eval") is None:
+        logger.warning("lm-eval is not installed; skipping zero-shot task evaluation.")
+        return {}
+
     if output_dir is None:
         output_dir = tempfile.mkdtemp(prefix="lm_eval_")
 
+    dtype_arg = "float32" if str(device).startswith("cpu") else "float16"
     task_str = ",".join(tasks)
     cmd = [
         sys.executable, "-m", "lm_eval",
         "--model", "hf",
-        "--model_args", f"pretrained={model_path},dtype=float16",
+        "--model_args", f"pretrained={model_path},dtype={dtype_arg}",
         "--tasks", task_str,
         "--num_fewshot", str(num_fewshot),
         "--batch_size", str(batch_size),
